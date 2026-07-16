@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "allotax"
-version = "0.3.0"
+version = "0.3.2"
 description = "Fast allotaxonometer computation powered by Rust"
 readme = "README.md"
 license = { text = "MIT" }
@@ -27,4 +27,5 @@ Repository = "https://github.com/Vermont-Complex-Systems/allotaxonometer-core"
 [tool.maturin]
 features = ["pyo3/extension-module"]
 manifest-path = "Cargo.toml"
-module-name = "allotax"
+module-name = "allotax.allotax"
+python-source = "."
