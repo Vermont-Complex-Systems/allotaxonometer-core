@@ -1,68 +1,91 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use crate::helpers::tiedrank;
 use crate::types::{InputSystem, MixedElements, MixedSystem};
+
+/// Two systems merged into one vocabulary. Position `i` is the same word in
+/// every list. Words are borrowed from the inputs, not copied.
+pub struct MergedSystems<'a> {
+    /// Words of system 1 in their original order, then those only in system 2.
+    pub types: Vec<&'a str>,
+    /// Counts are 0 for words missing from a system.
+    pub counts1: Vec<f64>,
+    pub counts2: Vec<f64>,
+    pub ranks1: Vec<f64>,
+    pub ranks2: Vec<f64>,
+    /// Number of distinct words in each system, and in both.
+    pub size1: usize,
+    pub size2: usize,
+    pub shared: usize,
+}
+
+/// Merge two systems and rank their words. If a word is repeated within a
+/// system, its last count is used.
+pub fn merge_systems<'a>(sys1: &'a InputSystem, sys2: &'a InputSystem) -> MergedSystems<'a> {
+    let mut position: FxHashMap<&str, usize> = FxHashMap::default();
+    position.reserve(sys1.types.len());
+    let mut types: Vec<&str> = Vec::with_capacity(sys1.types.len());
+    let mut counts1 = Vec::with_capacity(sys1.types.len());
+
+    for (word, &count) in sys1.types.iter().zip(&sys1.counts) {
+        let i = *position.entry(word).or_insert(types.len());
+        if i == types.len() {
+            types.push(word);
+            counts1.push(count);
+        } else {
+            counts1[i] = count;
+        }
+    }
+
+    let size1 = types.len();
+    let mut counts2 = vec![0.0; size1];
+    let mut is_shared = vec![false; size1];
+
+    for (word, &count) in sys2.types.iter().zip(&sys2.counts) {
+        let i = *position.entry(word).or_insert(types.len());
+        if i == types.len() {
+            types.push(word);
+            counts1.push(0.0);
+            counts2.push(count);
+        } else {
+            counts2[i] = count;
+            if i < size1 {
+                is_shared[i] = true;
+            }
+        }
+    }
+    drop(position);
+
+    let shared = is_shared.iter().filter(|&&s| s).count();
+    let size2 = types.len() - size1 + shared;
+    let (ranks1, ranks2) = rayon::join(|| tiedrank(&counts1), || tiedrank(&counts2));
+
+    MergedSystems { types, counts1, counts2, ranks1, ranks2, size1, size2, shared }
+}
 
 /// Combine two input systems into a unified representation.
 /// This is the alpha-independent step — computes the union of types,
 /// aligned counts/probs, and tied ranks.
 pub fn comb_elems(sys1: &InputSystem, sys2: &InputSystem) -> MixedElements {
-    // Normalize: compute probs from counts
+    let merged = merge_systems(sys1, sys2);
+    let types: Vec<String> = merged.types.iter().map(|t| t.to_string()).collect();
     let total1: f64 = sys1.counts.iter().sum();
     let total2: f64 = sys2.counts.iter().sum();
 
-    // Build union via HashMap (single pass, like the optimized JS version)
-    let mut type_map: HashMap<&str, (f64, f64, f64, f64)> = HashMap::new();
-
-    for (i, t) in sys1.types.iter().enumerate() {
-        let prob = if total1 > 0.0 { sys1.counts[i] / total1 } else { 0.0 };
-        type_map.insert(t.as_str(), (sys1.counts[i], prob, 0.0, 0.0));
-    }
-
-    for (i, t) in sys2.types.iter().enumerate() {
-        let prob = if total2 > 0.0 { sys2.counts[i] / total2 } else { 0.0 };
-        type_map
-            .entry(t.as_str())
-            .and_modify(|e| {
-                e.2 = sys2.counts[i];
-                e.3 = prob;
-            })
-            .or_insert((0.0, 0.0, sys2.counts[i], prob));
-    }
-
-    let len = type_map.len();
-    let mut types = Vec::with_capacity(len);
-    let mut counts1 = Vec::with_capacity(len);
-    let mut counts2 = Vec::with_capacity(len);
-    let mut probs1 = Vec::with_capacity(len);
-    let mut probs2 = Vec::with_capacity(len);
-
-    for (t, (c1, p1, c2, p2)) in &type_map {
-        types.push(t.to_string());
-        counts1.push(*c1);
-        probs1.push(*p1);
-        counts2.push(*c2);
-        probs2.push(*p2);
-    }
-
-    let ranks1 = tiedrank(&counts1);
-    let ranks2 = tiedrank(&counts2);
-
     MixedElements {
-        system1: MixedSystem {
-            types: types.clone(),
-            counts: counts1,
-            probs: probs1,
-            ranks: ranks1,
-            totalunique: len,
-        },
-        system2: MixedSystem {
-            types,
-            counts: counts2,
-            probs: probs2,
-            ranks: ranks2,
-            totalunique: len,
-        },
+        system1: mixed_system(types.clone(), merged.counts1, merged.ranks1, total1),
+        system2: mixed_system(types, merged.counts2, merged.ranks2, total2),
+    }
+}
+
+fn mixed_system(types: Vec<String>, counts: Vec<f64>, ranks: Vec<f64>, total: f64) -> MixedSystem {
+    let prob = |count: &f64| if total > 0.0 { count / total } else { 0.0 };
+    MixedSystem {
+        totalunique: types.len(),
+        probs: counts.iter().map(prob).collect(),
+        types,
+        counts,
+        ranks,
     }
 }
 

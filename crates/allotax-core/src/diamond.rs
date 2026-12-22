@@ -5,8 +5,23 @@ use crate::types::{DiamondCell, DiamondResult, MixedElements, MixedSystem, RtdRe
 
 const CELL_LENGTH: f64 = 1.0 / 15.0;
 
-fn rank2coord(rank: f64) -> i32 {
+/// Diamond grid position of a rank: 15 cells per power of 10.
+pub(crate) fn rank2coord(rank: f64) -> i32 {
     (rank.log10() / CELL_LENGTH).floor() as i32
+}
+
+pub(crate) fn side_of_diamond(x: i32, y: i32) -> &'static str {
+    if x - y <= 0 { "right" } else { "left" }
+}
+
+/// Number of cells along one side of the grid, and the log10 of the largest
+/// rank, rounded up so the axis labels land on whole powers of 10. Without the
+/// rounding, the diamond looks tighter and more off-diagonal than it should.
+pub(crate) fn grid_size(ranks1: &[f64], ranks2: &[f64]) -> (i32, f64) {
+    let max_rank = ranks1.iter().chain(ranks2).copied().fold(0.0, f64::max);
+    let maxlog10 = max_rank.log10().ceil().max(1.0);
+    let ncells = (maxlog10 / CELL_LENGTH).floor() as i32 + 1;
+    (ncells, maxlog10)
 }
 
 /// Compute diamond counts from mixed elements.
@@ -53,19 +68,7 @@ pub fn diamond_count(mixed: &MixedElements, rtd: &RtdResult) -> DiamondResult {
         }
     }
 
-    // Grid size: log10 of the largest rank across both systems, rounded up
-    // to the next whole power of 10 (so the axis labels land on clean
-    // decades) and then converted to cells. The `.ceil()` matches the
-    // pre-`b8c9e62` behavior — dropping it shrunk `ncells` for any dataset
-    // whose max rank isn't already a power of 10, which made the diamond
-    // look tighter / more off-diagonal than it should.
-    let max_rank1 = ranks1.iter().cloned().fold(0.0_f64, f64::max);
-    let max_rank2 = ranks2.iter().cloned().fold(0.0_f64, f64::max);
-    let mut maxlog10 = max_rank1.log10().max(max_rank2.log10()).ceil();
-    if maxlog10 < 1.0 {
-        maxlog10 = 1.0;
-    }
-    let ncells = (maxlog10 / CELL_LENGTH).floor() as i32 + 1;
+    let (ncells, maxlog10) = grid_size(&ranks1, &ranks2);
 
     // Build reordered mixed elements
     let reordered_mixed = MixedElements {
@@ -96,7 +99,7 @@ pub fn diamond_count(mixed: &MixedElements, rtd: &RtdResult) -> DiamondResult {
     // Build cell grid — only non-empty cells (empty cells are never used)
     let mut counts = Vec::with_capacity(coord_groups.len());
     for (&(i, j), items) in &coord_groups {
-        let which_sys = if i - j <= 0 { "right" } else { "left" };
+        let which_sys = side_of_diamond(i, j);
         let first = items[0];
         let rank_str = format!(
             "({}, {})",

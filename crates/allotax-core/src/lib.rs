@@ -3,17 +3,19 @@ pub mod combine;
 pub mod diamond;
 pub mod wordshift;
 pub mod balance;
+pub mod display;
 pub mod helpers;
 pub mod types;
 
 use rayon::prelude::*;
 
 pub use types::*;
-pub use combine::comb_elems;
+pub use combine::{comb_elems, merge_systems, MergedSystems};
 pub use rtd::{rank_turbulence_divergence, rank_turbulence_divergence_multi_alpha, precompute_inverse_ranks, rank_turbulence_divergence_with_inv};
 pub use diamond::diamond_count;
 pub use wordshift::wordshift_dat;
 pub use balance::balance_dat;
+pub use display::{compute_allotax_display, compute_allotax_multi_alpha_display};
 
 /// Run the full allotaxonometer pipeline:
 ///   1. Combine distributions (alpha-independent)

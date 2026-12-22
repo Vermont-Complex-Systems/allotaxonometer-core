@@ -7,14 +7,18 @@ pub fn balance_dat(sys1: &InputSystem, sys2: &InputSystem) -> Vec<BalanceEntry> 
     let types1: HashSet<&str> = sys1.types.iter().map(|s| s.as_str()).collect();
     let types2: HashSet<&str> = sys2.types.iter().map(|s| s.as_str()).collect();
 
-    let union_size = types1.union(&types2).count() as f64;
-    let total_types = (types1.len() + types2.len()) as f64;
+    let shared = types1.intersection(&types2).count();
+    balance_from_sizes(types1.len(), types2.len(), shared)
+}
 
-    let exclusive1 = types1.difference(&types2).count() as f64;
-    let exclusive2 = types2.difference(&types1).count() as f64;
-
-    let n1 = types1.len() as f64;
-    let n2 = types2.len() as f64;
+/// Balance data from the number of distinct words in each system and in both.
+pub fn balance_from_sizes(size1: usize, size2: usize, shared: usize) -> Vec<BalanceEntry> {
+    let union_size = (size1 + size2 - shared) as f64;
+    let total_types = (size1 + size2) as f64;
+    let exclusive1 = (size1 - shared) as f64;
+    let exclusive2 = (size2 - shared) as f64;
+    let n1 = size1 as f64;
+    let n2 = size2 as f64;
 
     vec![
         BalanceEntry {

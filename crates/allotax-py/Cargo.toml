@@ -10,7 +10,7 @@ name = "allotax"
 crate-type = ["cdylib"]
 
 [dependencies]
-allotax-core = "0.3.0"
+allotax-core = { version = "0.3.0", path = "../allotax-core" }
 # abi3-py39: one stable-ABI wheel per platform covers CPython 3.9+ (incl. future versions)
 pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39"] }
 serde = { version = "1.0", features = ["derive"] }
