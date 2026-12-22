@@ -41,8 +41,10 @@ fn compute_allotax(
 ) -> PyResult<PyObject> {
     let sys1 = parse_system(system1)?;
     let sys2 = parse_system(system2)?;
-    let result = core::compute_allotax(&sys1, &sys2, alpha);
-    to_py_dict(py, &result.to_display(wordshift_limit))
+    let result = py.allow_threads(|| {
+        core::compute_allotax_display(&sys1, &sys2, alpha, wordshift_limit)
+    });
+    to_py_dict(py, &result)
 }
 
 /// Compute allotaxonometer for a single alpha, returning the full result
@@ -90,8 +92,10 @@ fn compute_allotax_multi_alpha(
 ) -> PyResult<PyObject> {
     let sys1 = parse_system(system1)?;
     let sys2 = parse_system(system2)?;
-    let result = core::compute_allotax_multi_alpha(&sys1, &sys2, &alphas);
-    to_py_dict(py, &result.to_display(wordshift_limit))
+    let result = py.allow_threads(|| {
+        core::compute_allotax_multi_alpha_display(&sys1, &sys2, &alphas, wordshift_limit)
+    });
+    to_py_dict(py, &result)
 }
 
 /// Compute allotaxonometer for multiple alphas, returning the full result.
@@ -149,6 +153,46 @@ struct MultiAlphaRtdResult {
     alpha_results: Vec<AlphaRtdSlice>,
 }
 
+/// The `limit` most divergent words (0 = all), with the divergence negative
+/// when the word is more prominent in system 1.
+fn rtd_entries(merged: &core::MergedSystems, divergences: &[f64], limit: usize) -> Vec<RtdEntry> {
+    let order = core::helpers::order_descending(divergences);
+    let limit = if limit == 0 { order.len() } else { limit };
+    order
+        .into_iter()
+        .take(limit)
+        .map(|i| {
+            let (rank1, rank2) = (merged.ranks1[i], merged.ranks2[i]);
+            RtdEntry {
+                type_label: merged.types[i].to_string(),
+                rank1,
+                rank2,
+                divergence: if rank1 < rank2 { -divergences[i] } else { divergences[i] },
+            }
+        })
+        .collect()
+}
+
+/// RTD for each alpha, merging the two systems only once.
+fn rtd_slices(sys1: &InputSystem, sys2: &InputSystem, alphas: &[f64], limit: usize) -> Vec<AlphaRtdSlice> {
+    let merged = core::merge_systems(sys1, sys2);
+    let inv_r1 = core::rtd::inverse_ranks(&merged.ranks1);
+    let inv_r2 = core::rtd::inverse_ranks(&merged.ranks2);
+
+    alphas
+        .iter()
+        .map(|&alpha| {
+            let rtd = core::rtd::divergence(&merged.counts1, &merged.counts2, &inv_r1, &inv_r2, alpha);
+            AlphaRtdSlice {
+                alpha,
+                wordshift: rtd_entries(&merged, &rtd.divergence_elements, limit),
+                normalization: rtd.normalization,
+                delta_sum: rtd.delta_sum,
+            }
+        })
+        .collect()
+}
+
 /// Compute rank-turbulence divergence between two systems.
 ///
 /// Takes two systems (dicts with "types" and "counts"), properly merges
@@ -177,52 +221,18 @@ fn rank_turbulence_divergence(
 ) -> PyResult<PyObject> {
     let sys1 = parse_system(system1)?;
     let sys2 = parse_system(system2)?;
-    let mixed = core::comb_elems(&sys1, &sys2);
-    let rtd = core::rank_turbulence_divergence(&mixed, alpha);
-
-    let n = mixed.system1.types.len();
-    let mut entries: Vec<RtdEntry> = Vec::with_capacity(n);
-
-    for i in 0..n {
-        let rank1 = mixed.system1.ranks[i];
-        let rank2 = mixed.system2.ranks[i];
-        let rank_diff = rank1 - rank2;
-        // Sign: negative rank_diff means rank1 < rank2 (type is more
-        // prominent in system1), so flip the unsigned element.
-        let divergence = if rank_diff < 0.0 {
-            -rtd.divergence_elements[i]
-        } else {
-            rtd.divergence_elements[i]
-        };
-        entries.push(RtdEntry {
-            type_label: mixed.system1.types[i].clone(),
-            rank1,
-            rank2,
-            divergence,
-        });
-    }
-
-    // Sort by |divergence| descending
-    entries.sort_by(|a, b| {
-        b.divergence.abs().partial_cmp(&a.divergence.abs())
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    if limit > 0 {
-        entries.truncate(limit);
-    }
-
+    let slice = py.allow_threads(|| rtd_slices(&sys1, &sys2, &[alpha], limit).remove(0));
     let result = RtdWordshiftResult {
-        wordshift: entries,
-        normalization: rtd.normalization,
-        delta_sum: rtd.delta_sum,
+        wordshift: slice.wordshift,
+        normalization: slice.normalization,
+        delta_sum: slice.delta_sum,
     };
     to_py_dict(py, &result)
 }
 
 /// Compute rank-turbulence divergence for multiple alpha values.
 /// Shares vocabulary merging and inverse rank precomputation across all alphas.
-/// Per-alpha work is parallelized with Rayon.
+/// The work within each alpha runs in parallel.
 ///
 /// Args:
 ///     system1: dict with "types" (list[str]) and "counts" (list[float])
@@ -244,49 +254,8 @@ fn rank_turbulence_divergence_multi_alpha(
 ) -> PyResult<PyObject> {
     let sys1 = parse_system(system1)?;
     let sys2 = parse_system(system2)?;
-    let mixed = core::comb_elems(&sys1, &sys2);
-    let rtd_results = core::rank_turbulence_divergence_multi_alpha(&mixed, &alphas);
-
-    let n = mixed.system1.types.len();
-    let mut alpha_slices: Vec<AlphaRtdSlice> = Vec::with_capacity(rtd_results.len());
-
-    for (alpha, rtd) in rtd_results {
-        let mut entries: Vec<RtdEntry> = Vec::with_capacity(n);
-        for i in 0..n {
-            let rank1 = mixed.system1.ranks[i];
-            let rank2 = mixed.system2.ranks[i];
-            let rank_diff = rank1 - rank2;
-            let divergence = if rank_diff < 0.0 {
-                -rtd.divergence_elements[i]
-            } else {
-                rtd.divergence_elements[i]
-            };
-            entries.push(RtdEntry {
-                type_label: mixed.system1.types[i].clone(),
-                rank1,
-                rank2,
-                divergence,
-            });
-        }
-        entries.sort_by(|a, b| {
-            b.divergence.abs().partial_cmp(&a.divergence.abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        if limit > 0 {
-            entries.truncate(limit);
-        }
-        alpha_slices.push(AlphaRtdSlice {
-            alpha,
-            wordshift: entries,
-            normalization: rtd.normalization,
-            delta_sum: rtd.delta_sum,
-        });
-    }
-
-    let result = MultiAlphaRtdResult {
-        alpha_results: alpha_slices,
-    };
-    to_py_dict(py, &result)
+    let alpha_results = py.allow_threads(|| rtd_slices(&sys1, &sys2, &alphas, limit));
+    to_py_dict(py, &MultiAlphaRtdResult { alpha_results })
 }
 
 /// Python module: `import allotax`

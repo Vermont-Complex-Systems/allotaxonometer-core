@@ -1,5 +1,9 @@
 use crate::types::{DiamondResult, MixedElements, WordshiftEntry};
 
+pub(crate) fn wordshift_label(word: &str, rank1: f64, rank2: f64) -> String {
+    format!("{word} ({rank1} \u{21CB} {rank2})")
+}
+
 /// Generate word shift data for bar chart visualization.
 /// Uses the reordered mixed elements from diamond_count (sorted by divergence).
 pub fn wordshift_dat(_mixed: &MixedElements, diamond: &DiamondResult) -> Vec<WordshiftEntry> {
@@ -18,11 +22,10 @@ pub fn wordshift_dat(_mixed: &MixedElements, diamond: &DiamondResult) -> Vec<Wor
         };
 
         entries.push(WordshiftEntry {
-            type_label: format!(
-                "{} ({} \u{21CB} {})",
-                reordered.system1.types[i],
+            type_label: wordshift_label(
+                &reordered.system1.types[i],
                 reordered.system1.ranks[i],
-                reordered.system2.ranks[i]
+                reordered.system2.ranks[i],
             ),
             rank_diff,
             metric,
